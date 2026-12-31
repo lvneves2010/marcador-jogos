@@ -135,6 +135,7 @@ void main() {
 
       expect(find.text('850'), findsOneWidget);
       expect(find.text('-120'), findsNWidgets(2)); // total e rodada
+      expect(find.byIcon(Icons.emoji_events), findsNothing);
 
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getStringList('buraco_nos'), ['850']);
@@ -223,6 +224,144 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getInt('domino_jogadores'), 4);
       expect(prefs.getStringList('domino_pontos'), ['0', '0', '1', '0']);
+    });
+  });
+
+  group('partidas vencidas', () {
+    Future<void> tocar(WidgetTester tester, Finder f) async {
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    final novoJogo = find.byTooltip('Novo jogo');
+
+    Future<List<String>?> salvo(String chave) async =>
+        (await SharedPreferences.getInstance()).getStringList(chave);
+
+    testWidgets('dominó acumula, desfaz e zera ao trocar nome', (tester) async {
+      SharedPreferences.setMockInitialValues({'domino_meta': 1});
+      await tester.pumpWidget(_app(const TelaDomino()));
+      await tester.pumpAndSettle();
+      final maisNos = find.byTooltip('Somar ponto para Nós');
+      final trofeu = find.byIcon(Icons.emoji_events);
+
+      // aparece na hora da vitória e some se o ponto for desfeito
+      await tocar(tester, maisNos);
+      expect(trofeu, findsOneWidget);
+      await tocar(tester, find.byTooltip('Desfazer último ponto'));
+      expect(trofeu, findsNothing);
+
+      for (var partida = 0; partida < 2; partida++) {
+        await tocar(tester, maisNos);
+        await tocar(tester, novoJogo);
+        await tocar(tester, find.text('OK'));
+      }
+      expect(await salvo('domino_vitorias'), ['2', '0']);
+      expect(trofeu, findsOneWidget);
+
+      // cancelar a troca de nome preserva o nome e a contagem
+      await tocar(tester, find.text('Eles'));
+      await tester.enterText(find.byType(TextField), 'Ana');
+      await tocar(tester, find.text('OK'));
+      await tocar(tester, find.text('Cancelar'));
+      expect(find.text('Eles'), findsOneWidget);
+      expect(trofeu, findsOneWidget);
+
+      await tocar(tester, find.text('Eles'));
+      await tester.enterText(find.byType(TextField), 'Ana');
+      await tocar(tester, find.text('OK'));
+      await tocar(tester, find.text('OK'));
+      expect(find.text('Ana'), findsOneWidget);
+      expect(trofeu, findsNothing);
+      expect(await salvo('domino_vitorias'), ['0', '0']);
+    });
+
+    testWidgets('truco conta a vitória e trava o outro lado', (tester) async {
+      SharedPreferences.setMockInitialValues({'counter': 11, 'counter2': 5});
+      await tester.pumpWidget(_app(const TelaTruco()));
+      await tester.pumpAndSettle();
+      final sobe = find.byIcon(Icons.arrow_upward);
+      final novo = find.byTooltip('novo jogo');
+
+      await tocar(tester, sobe.first);
+      expect(find.byIcon(Icons.emoji_events), findsOneWidget);
+      // partida encerrada: Eles não somam mais
+      await tocar(tester, sobe.last);
+      await tocar(tester, find.text('Truco').last);
+      expect(find.text('5'), findsOneWidget);
+
+      await tocar(tester, novo);
+      expect(await salvo('truco_vitorias'), ['1', '0']);
+      expect(find.text('0'), findsNWidgets(2));
+
+      await tocar(tester, novo);
+      await tocar(tester, find.text('Zerar'));
+      expect(await salvo('truco_vitorias'), ['0', '0']);
+      expect(find.byIcon(Icons.emoji_events), findsNothing);
+    });
+
+    testWidgets('pingue-pongue conta partidas vencidas', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'pingue_melhor_de': 1,
+        'pingue_pontos': List.filled(10, '0'),
+      });
+      await tester.pumpWidget(_app(const TelaPinguePongue()));
+      await tester.pumpAndSettle();
+      final nova = find.byTooltip('Nova partida');
+
+      await tocar(tester, find.text('Games: 0').first);
+      expect(find.byIcon(Icons.emoji_events), findsOneWidget);
+      await tocar(tester, nova);
+      await tocar(tester, find.text('OK'));
+      expect(await salvo('pingue_vitorias'), ['1', '0']);
+      expect(find.byIcon(Icons.emoji_events), findsOneWidget);
+
+      await tocar(tester, nova);
+      await tocar(tester, find.text('Zerar'));
+      expect(await salvo('pingue_vitorias'), ['0', '0']);
+      expect(find.byIcon(Icons.emoji_events), findsNothing);
+    });
+
+    testWidgets('dominó zera vitórias ao mudar a quantidade', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'domino_vitorias': ['3', '1'],
+      });
+      await tester.pumpWidget(_app(const TelaDomino()));
+      await tester.pumpAndSettle();
+      expect(find.text('3'), findsNWidgets(2)); // vitórias e botão "3"
+
+      await tocar(tester, find.text('4'));
+      await tocar(tester, find.text('OK'));
+      expect(find.byIcon(Icons.emoji_events), findsNothing);
+      expect(await salvo('domino_vitorias'), ['0', '0', '0', '0']);
+    });
+
+    testWidgets('buraco acumula e zera com o placar vazio', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'buraco_nos': ['100'],
+        'buraco_eles': ['3000'],
+        'buraco_vitorias': ['0', '1'],
+      });
+      await tester.pumpWidget(
+        _app(
+          const TelaPlacarRodadas(
+            titulo: 'Placar de Buraco',
+            chave: 'buraco',
+            metaPadrao: 3000,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('2'), findsOneWidget); // 1 anterior + a atual
+
+      await tocar(tester, novoJogo);
+      await tocar(tester, find.text('Zerar'));
+      expect(await salvo('buraco_vitorias'), ['0', '2']);
+
+      await tocar(tester, novoJogo);
+      await tocar(tester, find.text('Zerar'));
+      expect(await salvo('buraco_vitorias'), ['0', '0']);
+      expect(find.byIcon(Icons.emoji_events), findsNothing);
     });
   });
 

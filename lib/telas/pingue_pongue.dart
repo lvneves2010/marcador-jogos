@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../anuncios.dart';
 import 'dialogos.dart';
+import 'vitorias.dart';
 
 /// Estado de uma partida de pingue-pongue, calculado a partir da lista de
 /// quem fez cada ponto (assim desfazer é só tirar o último).
@@ -79,12 +80,20 @@ class _TelaPinguePongueState extends State<TelaPinguePongue> {
   static const _kMeta = 'pingue_meta';
   static const _kMelhorDe = 'pingue_melhor_de';
   static const _kSaque = 'pingue_saque';
+  static const _kVitorias = 'pingue_vitorias';
 
   List<String> _nomes = ['Jogador 1', 'Jogador 2'];
   List<int> _pontos = [];
   int _meta = 11;
   int _melhorDe = 3;
   int _saqueInicial = 0;
+
+  /// partidas vencidas antes da atual, que só entra aqui na "nova partida":
+  /// assim o "desfazer" também desfaz a vitória.
+  List<int> _vitorias = [0, 0];
+
+  bool get _temVitorias =>
+      _vitorias.any((v) => v > 0) || _partida.vencedor != null;
 
   PartidaPingue get _partida => PartidaPingue(
     pontos: _pontos,
@@ -106,8 +115,10 @@ class _TelaPinguePongueState extends State<TelaPinguePongue> {
         .map(int.parse)
         .where((p) => p == 0 || p == 1)
         .toList();
+    final vitorias = prefs.getStringList(_kVitorias)?.map(int.parse).toList();
     if (!mounted) return;
     setState(() {
+      if (vitorias != null && vitorias.length == 2) _vitorias = vitorias;
       if (nomes != null && nomes.length == 2) _nomes = nomes;
       _pontos = pontos;
       _meta = prefs.getInt(_kMeta) ?? 11;
@@ -123,6 +134,10 @@ class _TelaPinguePongueState extends State<TelaPinguePongue> {
     await prefs.setInt(_kMeta, _meta);
     await prefs.setInt(_kMelhorDe, _melhorDe);
     await prefs.setInt(_kSaque, _saqueInicial);
+    await prefs.setStringList(
+      _kVitorias,
+      _vitorias.map((e) => '$e').toList(),
+    );
   }
 
   void _ponto(int j) {
@@ -143,14 +158,37 @@ class _TelaPinguePongueState extends State<TelaPinguePongue> {
   }
 
   Future<void> _novoJogo() async {
-    if (_pontos.isNotEmpty &&
-        !await confirmar(context, 'Nova partida', 'Zerar o placar?')) {
+    // placar já zerado: uma nova "nova partida" encerra a contagem
+    if (_pontos.isEmpty) {
+      if (_temVitorias &&
+          await confirmar(
+            context,
+            'Zerar vitórias',
+            'Começar a contagem de partidas do zero?',
+            ok: 'Zerar',
+          )) {
+        setState(() => _vitorias = [0, 0]);
+        _salvar();
+      }
+      return;
+    }
+    if (!await confirmar(
+      context,
+      'Nova partida',
+      _partida.vencedor == null
+          ? 'Zerar o placar?'
+          : 'Começar a próxima partida? As vitórias são mantidas.',
+    )) {
       return;
     }
     final terminada = _partida.vencedor != null;
     void zerar() {
       if (!mounted) return;
-      setState(() => _pontos = []);
+      setState(() {
+        final v = _partida.vencedor;
+        if (v != null) _vitorias[v]++;
+        _pontos = [];
+      });
       _salvar();
     }
 
@@ -182,8 +220,28 @@ class _TelaPinguePongueState extends State<TelaPinguePongue> {
 
   Future<void> _renomear(int j) async {
     final nome = await pedirNome(context, _nomes[j]);
-    if (nome == null) return;
-    setState(() => _nomes[j] = nome);
+    if (nome == null || nome == _nomes[j] || !mounted) return;
+    // outro nome = outra mesa: a contagem de vitórias recomeça
+    final zeraVitorias = _temVitorias;
+    final terminada = _partida.vencedor != null;
+    if (zeraVitorias &&
+        !await confirmar(
+          context,
+          'Trocar nome',
+          terminada
+              ? 'As vitórias de todos e o placar serão zerados.'
+              : 'As vitórias de todos serão zeradas.',
+        )) {
+      return;
+    }
+    setState(() {
+      _nomes[j] = nome;
+      if (zeraVitorias) {
+        // uma partida já vencida pelo nome antigo também não conta
+        if (terminada) _pontos = [];
+        _vitorias = [0, 0];
+      }
+    });
     _salvar();
   }
 
@@ -241,6 +299,7 @@ class _TelaPinguePongueState extends State<TelaPinguePongue> {
                 nome: _nomes[j],
                 pontos: p.placar[j],
                 games: p.games[j],
+                vitorias: _vitorias[j] + (vencedor == j ? 1 : 0),
                 cor: _cores[j],
                 destaque: vencedor == j,
                 saca: vencedor == null && sacador == j,
@@ -265,6 +324,7 @@ class _LadoJogador extends StatelessWidget {
     required this.nome,
     required this.pontos,
     required this.games,
+    required this.vitorias,
     required this.cor,
     required this.destaque,
     required this.saca,
@@ -276,6 +336,7 @@ class _LadoJogador extends StatelessWidget {
   final String nome;
   final int pontos;
   final int games;
+  final int vitorias;
   final Color cor;
   final bool destaque;
   final bool saca;
@@ -337,9 +398,15 @@ class _LadoJogador extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Text(
-                        'Games: $games',
-                        style: const TextStyle(fontSize: 16),
+                      Row(
+                        children: [
+                          Text(
+                            'Games: $games',
+                            style: const TextStyle(fontSize: 16),
+                          ),
+                          if (vitorias > 0) const SizedBox(width: 8),
+                          MarcadorVitorias(vitorias),
+                        ],
                       ),
                       const SizedBox(height: 4),
                       if (saca)

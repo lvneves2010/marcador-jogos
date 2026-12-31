@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../anuncios.dart';
 import 'dialogos.dart';
+import 'vitorias.dart';
 
 /// Placar "Nós × Eles" somando pontos rodada a rodada até uma meta.
 /// Usado pelo buraco, canastra e tranca; cada jogo salva com sua [chave].
@@ -28,11 +29,16 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
 
   List<int> _nos = [];
   List<int> _eles = [];
+
+  /// partidas vencidas (Nós, Eles) antes da atual, que só entra aqui no
+  /// "novo jogo": assim o "desfazer" também desfaz a vitória.
+  List<int> _vitorias = [0, 0];
   late int _meta = widget.metaPadrao;
 
   String get _kNos => '${widget.chave}_nos';
   String get _kEles => '${widget.chave}_eles';
   String get _kMeta => '${widget.chave}_meta';
+  String get _kVitorias => '${widget.chave}_vitorias';
 
   int get _totalNos => _nos.fold(0, (a, b) => a + b);
   int get _totalEles => _eles.fold(0, (a, b) => a + b);
@@ -51,6 +57,8 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
     setState(() {
       _nos = ler(_kNos);
       _eles = ler(_kEles);
+      final v = ler(_kVitorias);
+      _vitorias = v.length == 2 ? v : [0, 0];
       _meta = prefs.getInt(_kMeta) ?? widget.metaPadrao;
     });
   }
@@ -60,7 +68,20 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
     await prefs.setStringList(_kNos, _nos.map((e) => '$e').toList());
     await prefs.setStringList(_kEles, _eles.map((e) => '$e').toList());
     await prefs.setInt(_kMeta, _meta);
+    await prefs.setStringList(
+      _kVitorias,
+      _vitorias.map((e) => '$e').toList(),
+    );
   }
+
+  /// 0 = Nós, 1 = Eles; null se a partida não terminou ou empatou.
+  int? get _vencedor {
+    if (_totalNos < _meta && _totalEles < _meta) return null;
+    if (_totalNos == _totalEles) return null;
+    return _totalNos > _totalEles ? 0 : 1;
+  }
+
+  int _vitoriasDe(int i) => _vitorias[i] + (_vencedor == i ? 1 : 0);
 
   /// Texto de vitória quando alguém chegou na meta (vence o maior total).
   String? get _resultado {
@@ -93,10 +114,25 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
   }
 
   Future<void> _novoJogo() async {
+    // placar já zerado: um novo "novo jogo" encerra a contagem de vitórias
+    if (_nos.isEmpty && _vitorias.any((v) => v > 0)) {
+      if (await confirmar(
+        context,
+        'Zerar vitórias',
+        'Começar a contagem de partidas do zero?',
+        ok: 'Zerar',
+      )) {
+        setState(() => _vitorias = [0, 0]);
+        _salvar();
+      }
+      return;
+    }
     if (!await confirmar(
       context,
       'Novo jogo',
-      'Zerar o placar e apagar as rodadas?',
+      _vencedor == null
+          ? 'Zerar o placar e apagar as rodadas?'
+          : 'Começar a próxima partida? As vitórias são mantidas.',
       ok: 'Zerar',
     )) {
       return;
@@ -104,6 +140,8 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
     void zerar() {
       if (!mounted) return;
       setState(() {
+        final v = _vencedor;
+        if (v != null) _vitorias[v]++;
         _nos = [];
         _eles = [];
       });
@@ -150,8 +188,18 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
             child: Row(
               children: [
-                _Total(nome: 'Nós', total: _totalNos, cor: corNos),
-                _Total(nome: 'Eles', total: _totalEles, cor: corEles),
+                _Total(
+                  nome: 'Nós',
+                  total: _totalNos,
+                  vitorias: _vitoriasDe(0),
+                  cor: corNos,
+                ),
+                _Total(
+                  nome: 'Eles',
+                  total: _totalEles,
+                  vitorias: _vitoriasDe(1),
+                  cor: corEles,
+                ),
               ],
             ),
           ),
@@ -233,10 +281,16 @@ class _TelaPlacarRodadasState extends State<TelaPlacarRodadas> {
 }
 
 class _Total extends StatelessWidget {
-  const _Total({required this.nome, required this.total, required this.cor});
+  const _Total({
+    required this.nome,
+    required this.total,
+    required this.vitorias,
+    required this.cor,
+  });
 
   final String nome;
   final int total;
+  final int vitorias;
   final Color cor;
 
   @override
@@ -244,9 +298,19 @@ class _Total extends StatelessWidget {
     return Expanded(
       child: Column(
         children: [
-          Text(
-            nome,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                nome,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (vitorias > 0) const SizedBox(width: 6),
+              MarcadorVitorias(vitorias),
+            ],
           ),
           FittedBox(
             child: Text(

@@ -3,10 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../anuncios.dart';
+import 'vitorias.dart';
 
 /// Placar de dominó para 2 a 4 jogadores/duplas: cada toque no (+) soma
 /// 1 ponto (rodada de 2 pontos = dois toques). Vence quem chegar à meta
 /// (12 por padrão, ajustável tocando em "Jogo até N pontos").
+///
+/// As partidas vencidas se acumulam enquanto a mesa for a mesma: mudar um
+/// nome ou a quantidade de jogadores zera a contagem.
 class TelaDomino extends StatefulWidget {
   const TelaDomino({super.key});
 
@@ -25,6 +29,7 @@ class _TelaDominoState extends State<TelaDomino> {
   static const _kNomes = 'domino_nomes';
   static const _kHistorico = 'domino_historico';
   static const _kMeta = 'domino_meta';
+  static const _kVitorias = 'domino_vitorias';
 
   int _qtd = 2;
   int _meta = TelaDomino.metaPadrao;
@@ -33,6 +38,14 @@ class _TelaDominoState extends State<TelaDomino> {
 
   /// índices dos jogadores que pontuaram, em ordem (para desfazer).
   List<int> _historico = [];
+
+  /// partidas vencidas antes da atual. A atual só entra aqui no "novo jogo",
+  /// para o "desfazer" do último ponto também desfazer a vitória.
+  List<int> _vitorias = [0, 0];
+
+  int _vitoriasDe(int i) => _vitorias[i] + (_vencedor == i ? 1 : 0);
+
+  bool get _temVitorias => _vitorias.any((v) => v > 0) || _vencedor != null;
 
   static List<String> _nomesPadrao(int n) =>
       n == 2 ? ['Nós', 'Eles'] : List.generate(n, (i) => 'Jogador ${i + 1}');
@@ -60,6 +73,7 @@ class _TelaDominoState extends State<TelaDomino> {
         (prefs.getStringList(k) ?? []).map(int.parse).toList();
     final pontos = ints(_kPontos);
     final nomes = prefs.getStringList(_kNomes) ?? [];
+    final vitorias = ints(_kVitorias);
     if (!mounted) return;
     setState(() {
       _qtd = qtd;
@@ -67,6 +81,7 @@ class _TelaDominoState extends State<TelaDomino> {
       _nomes = nomes.length == qtd ? nomes : _nomesPadrao(qtd);
       _historico = ints(_kHistorico).where((i) => i < qtd).toList();
       _meta = prefs.getInt(_kMeta) ?? TelaDomino.metaPadrao;
+      _vitorias = vitorias.length == qtd ? vitorias : List.filled(qtd, 0);
     });
   }
 
@@ -79,6 +94,10 @@ class _TelaDominoState extends State<TelaDomino> {
     await prefs.setStringList(
       _kHistorico,
       _historico.map((e) => '$e').toList(),
+    );
+    await prefs.setStringList(
+      _kVitorias,
+      _vitorias.map((e) => '$e').toList(),
     );
   }
 
@@ -122,13 +141,31 @@ class _TelaDominoState extends State<TelaDomino> {
   }
 
   Future<void> _novoJogo() async {
-    if (_historico.isNotEmpty &&
-        !await _confirmar('Novo jogo', 'Zerar o placar de todos?')) {
+    // placar já zerado: um novo "novo jogo" encerra a contagem de vitórias
+    if (_historico.isEmpty) {
+      if (_temVitorias &&
+          await _confirmar(
+            'Zerar vitórias',
+            'Começar a contagem de partidas do zero?',
+          )) {
+        setState(() => _vitorias = List.filled(_qtd, 0));
+        _salvar();
+      }
+      return;
+    }
+    if (!await _confirmar(
+      'Novo jogo',
+      _vencedor == null
+          ? 'Zerar o placar de todos?'
+          : 'Começar a próxima partida? As vitórias são mantidas.',
+    )) {
       return;
     }
     void zerar() {
       if (!mounted) return;
       setState(() {
+        final v = _vencedor;
+        if (v != null) _vitorias[v]++;
         _pontos = List.filled(_qtd, 0);
         _historico = [];
       });
@@ -140,10 +177,10 @@ class _TelaDominoState extends State<TelaDomino> {
 
   Future<void> _mudarQtd(int qtd) async {
     if (qtd == _qtd) return;
-    if (_historico.isNotEmpty &&
+    if ((_historico.isNotEmpty || _temVitorias) &&
         !await _confirmar(
           'Mudar para $qtd jogadores',
-          'O placar atual será zerado.',
+          'O placar e as vitórias serão zerados.',
         )) {
       return;
     }
@@ -158,6 +195,7 @@ class _TelaDominoState extends State<TelaDomino> {
       _qtd = qtd;
       _pontos = List.filled(qtd, 0);
       _historico = [];
+      _vitorias = List.filled(qtd, 0);
     });
     _salvar();
   }
@@ -218,8 +256,30 @@ class _TelaDominoState extends State<TelaDomino> {
         ],
       ),
     );
-    if (nome == null || nome.trim().isEmpty) return;
-    setState(() => _nomes[i] = nome.trim());
+    final novo = nome?.trim() ?? '';
+    if (novo.isEmpty || novo == _nomes[i] || !mounted) return;
+    // outro nome = outra mesa: a contagem de vitórias recomeça
+    final zeraVitorias = _temVitorias;
+    if (zeraVitorias &&
+        !await _confirmar(
+          'Trocar nome',
+          _vencedor == null
+              ? 'As vitórias de todos serão zeradas.'
+              : 'As vitórias de todos e o placar serão zerados.',
+        )) {
+      return;
+    }
+    setState(() {
+      _nomes[i] = novo;
+      if (zeraVitorias) {
+        // uma partida já vencida pelo nome antigo também não conta
+        if (_vencedor != null) {
+          _pontos = List.filled(_qtd, 0);
+          _historico = [];
+        }
+        _vitorias = List.filled(_qtd, 0);
+      }
+    });
     _salvar();
   }
 
@@ -266,6 +326,7 @@ class _TelaDominoState extends State<TelaDomino> {
               child: _LinhaJogador(
                 nome: _nomes[i],
                 pontos: _pontos[i],
+                vitorias: _vitoriasDe(i),
                 cor: _cores[i],
                 destaque: vencedor == i,
                 onMais: vencedor == null ? () => _somar(i) : null,
@@ -309,6 +370,7 @@ class _LinhaJogador extends StatelessWidget {
   const _LinhaJogador({
     required this.nome,
     required this.pontos,
+    required this.vitorias,
     required this.cor,
     required this.destaque,
     required this.onMais,
@@ -317,6 +379,7 @@ class _LinhaJogador extends StatelessWidget {
 
   final String nome;
   final int pontos;
+  final int vitorias;
   final Color cor;
   final bool destaque;
   final VoidCallback? onMais;
@@ -338,21 +401,30 @@ class _LinhaJogador extends StatelessWidget {
             Expanded(
               child: InkWell(
                 onTap: onNome,
-                child: Row(
+                // troféu embaixo do nome: ao lado, o nome seria cortado
+                // pelo número grande em telas estreitas
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Flexible(
-                      child: Text(
-                        nome,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: cor,
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            nome,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                              color: cor,
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 4),
+                        Icon(Icons.edit, size: 14, color: Colors.grey.shade500),
+                      ],
                     ),
-                    const SizedBox(width: 4),
-                    Icon(Icons.edit, size: 14, color: Colors.grey.shade500),
+                    MarcadorVitorias(vitorias),
                   ],
                 ),
               ),
